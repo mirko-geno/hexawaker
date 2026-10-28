@@ -1,3 +1,6 @@
 /target
 *.lock
 *.jpg
+runs/
+*.pt
+__pycache__/
