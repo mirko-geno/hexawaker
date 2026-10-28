@@ -17,9 +17,8 @@ fn main(){
 */
 fn main() {
     ModelGen::new()
-        .input("model/sleep_person_yolo26n-v2.onnx")
+        .input("model/bedroom_yolo26n-cls.onnx")
         .out_dir("model/")
         .load_strategy(LoadStrategy::Embedded)
         .run_from_script();
 }
-

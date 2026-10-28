@@ -6,8 +6,8 @@ macro_rules! debug_println {
     };
 }
 
-pub mod sleep_person_yolo26n {
-    include!(concat!(env!("OUT_DIR"), "/model/sleep_person_yolo26n-v2.rs"));
+pub mod bedroom_yolo26n_cls {
+    include!(concat!(env!("OUT_DIR"), "/model/bedroom_yolo26n-cls.rs"));
 }
 pub mod model;
 pub mod camera;

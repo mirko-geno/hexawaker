@@ -7,8 +7,8 @@ use burn_flex::Flex;
 use chrono::{Local, Timelike};
 
 use hexawaker::{
-    sleep_person_yolo26n,
-    model,
+    bedroom_yolo26n_cls,
+    model::{self, Class},
     camera::{init_camera, Stream},
     debug_println,
 };
@@ -67,7 +67,7 @@ fn main() {
     type Backend = Flex;
     let device = Default::default();
     
-    let model = sleep_person_yolo26n::Model::<Backend>::from_embedded(&device);
+    let model = bedroom_yolo26n_cls::Model::<Backend>::from_embedded(&device);
     debug_println!("Model loaded!");
 
     let camera = init_camera();
@@ -90,13 +90,12 @@ fn main() {
         debug_println!("Captured frame: {} bytes", frame.len());
 
         let image = image::load_from_memory(frame.as_slice())
-            .expect("Failed to decode JPEG")
-            .to_rgb8();
+            .expect("Failed to decode JPEG");
 
-        let detections = model::analyze_image(&device, &model, image.clone());
-        debug_println!("Got {} detections", detections.len());
+        let prediction = model::classify(&device, &model, image);
+        debug_println!("Prediction: {prediction:?}");
 
-        if detections.is_empty() {
+        if prediction.class != Class::SleepingPerson {
             counter = 0;
             stop_alarm(&mut alarm);
             sleep(INTERVAL);
