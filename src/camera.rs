@@ -65,8 +65,8 @@ pub fn init_camera() -> Device {
         .format()
         .expect("Failed to get camera format");
 
-    format.width = 640;
-    format.height = 640;
+    format.width = 480;
+    format.height = 480;
     format.fourcc = v4l::FourCC::new(b"MJPG");
 
     camera
