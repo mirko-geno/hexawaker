@@ -26,6 +26,10 @@ imageproc = "0.27"
 # Camera / V4L2
 v4l = "0.14"
 
+# Configuration
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
 # Time
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

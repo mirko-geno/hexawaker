@@ -1,114 +1,74 @@
 use std::{
-    process::{Child, Command},
+    env,
+    path::PathBuf,
+    process::ExitCode,
     thread::sleep,
-    time::Duration
+    time::{Duration, Instant},
 };
 use burn_flex::Flex;
-use chrono::{Local, Timelike};
+use chrono::Local;
 
 use hexawaker::{
-    sleep_person_yolo26n,
-    model,
-    camera::{init_camera, Stream},
+    alarm::{AlarmLogic, Player},
+    camera::Camera,
+    config::Config,
     debug_println,
+    model,
+    sleep_person_yolo26n,
 };
 
-const SLEEP_START_HOUR  : u32 = 21;
-const SLEEP_START_MIN   : u32 = 30;
-const SLEEP_END_HOUR    : u32 = 06;
-const SLEEP_END_MIN     : u32 = 00;
-const INTERVAL          : Duration = Duration::from_millis(500);
+/// How often the clock is checked during sleep hours. Sleeping straight until the end
+/// would miss changes to the system clock.
+const SLEEP_POLL: Duration = Duration::from_secs(20);
 
 
-/// Returns whether the current local time falls within the configured sleep window.
-///
-/// Change these two values to set the range. The start is inclusive and the end is
-/// exclusive, so `23:00..07:00` means from 23:00 through 06:59.
-fn is_sleep_time() -> bool {
-    let now = Local::now();
+fn main() -> ExitCode {
+    let path = env::args_os().nth(1).map_or("hexawaker.toml".into(), PathBuf::from);
+    let config = match Config::load(&path) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
 
-    let after_sleep_start = now.hour() > SLEEP_START_HOUR
-        || (now.hour() == SLEEP_START_HOUR && now.minute() >= SLEEP_START_MIN);
-
-    let before_sleep_end = now.hour() < SLEEP_END_HOUR
-    || (now.hour() == SLEEP_END_HOUR && now.minute() < SLEEP_END_MIN);
-
-
-    if SLEEP_START_HOUR < SLEEP_END_HOUR
-        || (SLEEP_START_HOUR == SLEEP_END_HOUR && SLEEP_START_MIN <= SLEEP_END_MIN)
-    {
-        after_sleep_start && before_sleep_end
-    } else {
-        // A range such as 23:00..07:00 crosses midnight.
-        after_sleep_start || before_sleep_end
-    }
-}
-
-
-fn start_alarm() -> Child {
-    Command::new("sh")
-        .args([
-            "-c",
-            "while true; do aplay /home/mirko/Downloads/alarm.wav; done",
-        ])
-        .spawn()
-        .expect("Failed to start alarm")
-}
-
-
-fn stop_alarm(alarm: &mut Option<Child>) {
-    if let Some(mut process) = alarm.take() {
-        let _ = process.kill();
-    }
-}
-
-
-fn main() {
     type Backend = Flex;
     let device = Default::default();
-    
+
     let model = sleep_person_yolo26n::Model::<Backend>::from_embedded(&device);
     debug_println!("Model loaded!");
 
-    let camera = init_camera();
-    let stream = Stream::new(camera);
-    // Sleep 2 seconds to ensure stream initialization
-    sleep(Duration::from_secs(2));
+    let interval = Duration::from_millis(config.detection.interval_ms);
+    let mut camera = Camera::new(config.camera);
+    let mut player = Player::new(config.alarm.player, config.alarm.sound);
+    let mut logic = AlarmLogic::new(
+        Duration::from_secs(config.alarm.trigger_seconds),
+        Duration::from_secs(config.alarm.release_seconds),
+    );
 
-    let mut counter = 0;
-    let mut alarm: Option<Child> = None;
     loop {
-        if is_sleep_time() {
-            counter = 0;
-            stop_alarm(&mut alarm);
-            debug_println!("Its sleep time");
-            sleep(INTERVAL);
-            continue
-        }
-    
-        let frame = stream.get_last_frame();
-        debug_println!("Captured frame: {} bytes", frame.len());
-
-        let image = image::load_from_memory(frame.as_slice())
-            .expect("Failed to decode JPEG")
-            .to_rgb8();
-
-        let detections = model::analyze_image(&device, &model, image.clone());
-        debug_println!("Got {} detections", detections.len());
-
-        if detections.is_empty() {
-            counter = 0;
-            stop_alarm(&mut alarm);
-            sleep(INTERVAL);
+        if config.schedule.is_sleep_time(Local::now().time()) {
+            debug_println!("It's sleep time");
+            logic.reset();
+            player.set_playing(false);
+            camera.close();
+            sleep(SLEEP_POLL);
             continue
         }
 
-        counter += 1;
+        // Without a frame the alarm stays as it was: a broken camera is not a way out
+        if let Some(image) = camera.capture() {
+            let captured_at = Instant::now();
+            let detections = model::analyze_image(&device, &model, &image);
+            debug_println!("Got {} detections in {:?}", detections.len(), captured_at.elapsed());
 
-        if counter >= 5 && alarm.is_none() {
-            alarm = Some(start_alarm());
+            if let Some(path) = &config.detection.debug_image {
+                model::save_detections(&image, &detections, path);
+            }
+
+            player.set_playing(logic.observe(!detections.is_empty(), captured_at));
         }
 
-        sleep(INTERVAL);
+        sleep(interval);
     }
 }

@@ -1,0 +1,20 @@
+[schedule]
+# Local time. During these hours the camera is closed and nothing is analyzed.
+sleep_start = "21:30"
+sleep_end = "06:00"
+
+[camera]
+device = "/dev/video0"
+width = 640
+height = 640
+
+[detection]
+interval_ms = 500
+# Uncomment to save every analyzed frame with its detections drawn.
+# debug_image = "debug.jpg"
+
+[alarm]
+sound = "alarm.wav"
+player = ["aplay", "-q"]
+trigger_seconds = 30
+release_seconds = 10

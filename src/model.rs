@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use burn::prelude::*;
 use burn_vision::{Nms, NmsOptions, VisionBackend};
 use image::{
@@ -19,10 +21,10 @@ pub struct Detection {
 }
 
 
-fn adapt_image<B: Backend>(device: &B::Device, image: RgbImage) -> Tensor<B, 4> {
+fn adapt_image<B: Backend>(device: &B::Device, image: &RgbImage) -> Tensor<B, 4> {
     // Resize to YOLO input resolution
     let image = image::imageops::resize(
-        &image, 640, 640, FilterType::Triangle);
+        image, 640, 640, FilterType::Triangle);
 
     // Convert HWC [640, 640, 3] -> CHW [3, 640, 640]
     let mut input = Vec::with_capacity(3 * 640 * 640);
@@ -123,43 +125,33 @@ fn detect<B: Backend + VisionBackend>(device: &B::Device, model_output: Tensor<B
 pub fn analyze_image<B:Backend + VisionBackend>(
     device: &B::Device,
     model: &sleep_person_yolo26n::Model::<B>,
-    image: RgbImage,
-) -> Vec<Detection> {    
+    image: &RgbImage,
+) -> Vec<Detection> {
     debug_println!("Original image dims: {}x{}", image.width(), image.height());
     
-    let image_tensor = adapt_image(device, image.clone());
+    let image_tensor = adapt_image(device, image);
     debug_println!("Input shape: {:?}", image_tensor.dims());
 
     let output = model.forward(image_tensor);
     debug_println!("Output shape: {:?}", output.dims());
 
-    let detections = detect(device, output);
-    
-    let resized = image::imageops::resize(
-        &image,
-        640,
-        640,
-        image::imageops::FilterType::Triangle,
-    );
-    draw_detections(
-        resized,
-        &detections,
-        "model/debug.jpg",
-    );
-
-    detections
+    detect(device, output)
 }
 
 
-pub fn draw_detections(mut image: image::RgbImage, detections: &[Detection], path: &str) {
+/// Saves the image, as the model sees it, with the detections drawn on it.
+pub fn save_detections(image: &RgbImage, detections: &[Detection], path: &Path) {
+    let mut image = image::imageops::resize(image, 640, 640, FilterType::Triangle);
+
     for detection in detections {
         let x1 = detection.x1.round() as i32;
         let y1 = detection.y1.round() as i32;
         let x2 = detection.x2.round() as i32;
         let y2 = detection.y2.round() as i32;
 
-        let width = (x2 - x1).max(0) as u32;
-        let height = (y2 - y1).max(0) as u32;
+        // Rect panics if a side is zero
+        let width = (x2 - x1).max(1) as u32;
+        let height = (y2 - y1).max(1) as u32;
 
         debug_println!("x1:{x1}, x2:{x2}, y1:{y1}, y2:{y2}, w:{width}, h:{height}");
 
@@ -172,5 +164,7 @@ pub fn draw_detections(mut image: image::RgbImage, detections: &[Detection], pat
         );
     }
 
-    image.save(path).expect("Failed to save debug image");
+    if let Err(error) = image.save(path) {
+        eprintln!("Cannot save {}: {error}", path.display());
+    }
 }

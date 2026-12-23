@@ -1,7 +1,6 @@
-use std::{
-    thread,
-    sync::{Arc, Mutex}
-};
+use std::{io, time::Duration};
+
+use image::RgbImage;
 use v4l::{
     buffer::Type,
     device::Device,
@@ -10,72 +9,89 @@ use v4l::{
     prelude::*
 };
 
+use crate::config::CameraConfig;
 
-pub struct Stream {
-    latest_frame: Arc<Mutex<Vec<u8>>>,
+const BUFFERS: u32 = 4;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+
+/// Camera that opens on demand and reopens itself after a failure.
+pub struct Camera {
+    config: CameraConfig,
+    stream: Option<MmapStream<'static>>,
+    failing: bool,
 }
 
-impl Stream {
-    pub fn new(camera: Device) -> Self {
-        let mut stream = MmapStream::with_buffers(
-            &camera,
-            Type::VideoCapture,
-            4,
-        )
-        .expect("Failed to create camera stream");
+impl Camera {
+    pub fn new(config: CameraConfig) -> Self {
+        Self { config, stream: None, failing: false }
+    }
 
-        let latest_frame = Arc::new(Mutex::new(Vec::new()));
-        let latest_frame_thread = Arc::clone(&latest_frame);
-
-        thread::spawn(move || {
-            loop {
-                match stream.next() {
-                    Ok((frame, _)) => {
-                        let mut latest = latest_frame_thread
-                            .lock()
-                            .expect("Stream mutex poisoned");
-
-                        *latest = frame.to_vec();
-                    }
-
-                    Err(_error) => {
-                        debug_println!("Stream error: {_error}");
-                    }
+    /// Returns a current frame, or `None` if the camera is not working. After an error
+    /// the device is closed and the next call tries to open it again.
+    pub fn capture(&mut self) -> Option<RgbImage> {
+        match self.try_capture() {
+            Ok(image) => {
+                if self.failing {
+                    eprintln!("Camera working again");
                 }
+                self.failing = false;
+                Some(image)
             }
-        });
-
-        Self { latest_frame }
+            Err(error) => {
+                if !self.failing {
+                    eprintln!("Camera error, retrying: {error}");
+                }
+                self.failing = true;
+                self.close();
+                None
+            }
+        }
     }
 
-    pub fn get_last_frame(&self) -> Vec<u8> {
-        self.latest_frame
-            .lock()
-            .expect("Stream mutex poisoned")
-            .clone()
+    pub fn close(&mut self) {
+        self.stream = None;
+    }
+
+    fn try_capture(&mut self) -> io::Result<RgbImage> {
+        let stream = match &mut self.stream {
+            Some(stream) => stream,
+            None => self.stream.insert(open(&self.config)?),
+        };
+
+        // The buffers were filled right after the previous capture, so they are old by now
+        for _ in 0..BUFFERS {
+            stream.next()?;
+        }
+
+        let (buffer, metadata) = stream.next()?;
+        let frame = &buffer[..metadata.bytesused as usize];
+        debug_println!("Captured frame: {} bytes", frame.len());
+
+        image::load_from_memory_with_format(frame, image::ImageFormat::Jpeg)
+            .map(|image| image.to_rgb8())
+            .map_err(io::Error::other)
     }
 }
 
 
-pub fn init_camera() -> Device {
-    let camera = Device::with_path("/dev/video0")
-        .expect("Failed to open camera");
+fn open(config: &CameraConfig) -> io::Result<MmapStream<'static>> {
+    let device = Device::with_path(&config.device)?;
 
-    let mut format = camera
-        .format()
-        .expect("Failed to get camera format");
+    let mjpg = v4l::FourCC::new(b"MJPG");
+    let mut format = device.format()?;
+    format.width = config.width;
+    format.height = config.height;
+    format.fourcc = mjpg;
 
-    format.width = 640;
-    format.height = 640;
-    format.fourcc = v4l::FourCC::new(b"MJPG");
+    // The driver answers with what it actually chose
+    let format = device.set_format(&format)?;
+    if format.fourcc != mjpg {
+        return Err(io::Error::other("the camera does not support MJPG"));
+    }
+    eprintln!("Camera opened at {}x{}", format.width, format.height);
 
-    camera
-        .set_format(&format)
-        .expect("Failed to set camera format");
-
-    debug_println!("Camera initialized:");
-    debug_println!("  Resolution: {}x{}", format.width, format.height);
-    debug_println!("  Format: {:?}", format.fourcc.str().unwrap());
-
-    camera
+    let mut stream = MmapStream::with_buffers(&device, Type::VideoCapture, BUFFERS)?;
+    stream.set_timeout(TIMEOUT);
+    Ok(stream)
 }

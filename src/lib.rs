@@ -9,5 +9,7 @@ macro_rules! debug_println {
 pub mod sleep_person_yolo26n {
     include!(concat!(env!("OUT_DIR"), "/model/sleep_person_yolo26n-v2.rs"));
 }
-pub mod model;
+pub mod alarm;
 pub mod camera;
+pub mod config;
+pub mod model;
